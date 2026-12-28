@@ -62,34 +62,62 @@ jobs:
         if: steps.check_update.outputs.should_update == 'true'
         run: |
           git checkout -B ${{ matrix.local_branch }} upstream/${{ matrix.upstream_branch }}
-          python3 -c '
-          path = "selfdrive/monitoring/policy.py"
+          POLICY_PATH=$(python3 -c '
+          import os, sys
+
+          candidates = [
+              "openpilot/selfdrive/monitoring/policy.py",
+              "selfdrive/monitoring/policy.py",
+          ]
+          path = next((p for p in candidates if os.path.exists(p)), None)
+          if path is None:
+              sys.exit(f"Error: policy.py not found in {candidates}")
+
           with open(path, "r") as f:
               c = f.read()
 
+          # Each entry is (list_of_possible_old_patterns, new_pattern)
           replacements = [
-              ("self._VISION_POLICY_ALERT_1_TIMEOUT = 3.", "self._VISION_POLICY_ALERT_1_TIMEOUT = 7."),
-              ("self._VISION_POLICY_ALERT_2_TIMEOUT = 5.", "self._VISION_POLICY_ALERT_2_TIMEOUT = 12."),
-              ("self._VISION_POLICY_ALERT_3_TIMEOUT = 11.", "self._VISION_POLICY_ALERT_3_TIMEOUT = 17."),
-              ("self._POSE_PITCH_THRESHOLD = 0.3133", "self._POSE_PITCH_THRESHOLD = 0.3800"),
-              ("self._POSE_PITCH_THRESHOLD_SLACK = 0.3237", "self._POSE_PITCH_THRESHOLD_SLACK = 0.4100"),
-              ("self._DISTRACTED_FILTER_TS = 0.25", "self._DISTRACTED_FILTER_TS = 0.50"),
-              ("self._PHONE_THRESH = 0.5", "self._PHONE_THRESH = 0.65"),
-              ("self._MAX_TERMINAL_ALERTS = 3", "self._MAX_TERMINAL_ALERTS = 5"),
-              ("self._MAX_TERMINAL_DURATION = int(30 / DT_DMON)", "self._MAX_TERMINAL_DURATION = int(60 / DT_DMON)"),
-              ("standstill_exemption = standstill and _reaching_alert_1", "standstill_exemption = standstill"),
-              ("if (self.driver_interacting and self.awareness > 0 and self.active_policy == MonitoringPolicy.wheeltouch)", "if (self.driver_interacting and self.awareness > 0)"),
+              (["self._VISION_POLICY_ALERT_1_TIMEOUT = 5.", "self._VISION_POLICY_ALERT_1_TIMEOUT = 3."], "self._VISION_POLICY_ALERT_1_TIMEOUT = 7."),
+              (["self._VISION_POLICY_ALERT_2_TIMEOUT = 8.", "self._VISION_POLICY_ALERT_2_TIMEOUT = 5."], "self._VISION_POLICY_ALERT_2_TIMEOUT = 12."),
+              (["self._VISION_POLICY_ALERT_3_TIMEOUT = 13.", "self._VISION_POLICY_ALERT_3_TIMEOUT = 11."], "self._VISION_POLICY_ALERT_3_TIMEOUT = 17."),
+              (["self._POSE_PITCH_THRESHOLD = 0.3133"], "self._POSE_PITCH_THRESHOLD = 0.3800"),
+              (["self._POSE_PITCH_THRESHOLD_SLACK = 0.3237"], "self._POSE_PITCH_THRESHOLD_SLACK = 0.4100"),
+              (["self._DISTRACTED_FILTER_TS = 0.25"], "self._DISTRACTED_FILTER_TS = 0.50"),
+              (["self._PHONE_THRESH = 0.5"], "self._PHONE_THRESH = 0.65"),
+              (["self._MAX_ALERT_3 = 2", "self._MAX_TERMINAL_ALERTS = 3"], None),
+              (["self._MAX_NO_RESPONSE = 1", "self._MAX_TERMINAL_DURATION = int(30 / DT_DMON)"], None),
+              (["lowspeed_exemption = lowspeed and _reaching_alert_1", "standstill_exemption = standstill and _reaching_alert_1"], None),
+              (["if (self.driver_interacting and self.awareness > 0 and self.active_policy == MonitoringPolicy.wheeltouch)"], "if (self.driver_interacting and self.awareness > 0)"),
           ]
 
-          for old, new in replacements:
-              if old in c:
-                  c = c.replace(old, new)
-              else:
-                  print(f"Warning: pattern not found: {old}")
+          special_map = {
+              "self._MAX_ALERT_3 = 2": "self._MAX_ALERT_3 = 4",
+              "self._MAX_TERMINAL_ALERTS = 3": "self._MAX_TERMINAL_ALERTS = 5",
+              "self._MAX_NO_RESPONSE = 1": "self._MAX_NO_RESPONSE = 2",
+              "self._MAX_TERMINAL_DURATION = int(30 / DT_DMON)": "self._MAX_TERMINAL_DURATION = int(60 / DT_DMON)",
+              "lowspeed_exemption = lowspeed and _reaching_alert_1": "lowspeed_exemption = lowspeed",
+              "standstill_exemption = standstill and _reaching_alert_1": "standstill_exemption = standstill",
+          }
+
+          missing = []
+          for olds, new in replacements:
+              matched = False
+              for old in olds:
+                  if old in c:
+                      c = c.replace(old, special_map[old] if new is None else new, 1)
+                      matched = True
+                      break
+              if not matched:
+                  missing.append(olds[0])
+
+          if missing:
+              sys.exit(f"Error: patterns not found in {path}: {missing}")
 
           with open(path, "w") as f:
               f.write(c)
-          '
-          git add selfdrive/monitoring/policy.py
+          print(path)
+          ')
+          git add "$POLICY_PATH"
           git commit -m "DM: relax driver monitoring strictness for ${{ matrix.name }} (${{ matrix.upstream_branch }})"
           git push --force origin ${{ matrix.local_branch }}
